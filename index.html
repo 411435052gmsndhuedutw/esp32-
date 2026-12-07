@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP32 自然語言燒錄助手</title>
+  <style>
+    :root { color-scheme: dark; font-family: "Segoe UI", "Microsoft JhengHei", sans-serif; background: #0b1020; color: #e8edfa; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse at 75% 0%, #173259 0, transparent 42%), #0b1020; }
+    main { width: min(940px, 92vw); margin: 44px auto; }
+    header { margin-bottom: 26px; }
+    .eyebrow { color: #66d9cf; font-size: 13px; letter-spacing: .12em; font-weight: 700; }
+    h1 { margin: 8px 0; font-size: clamp(26px, 5vw, 40px); }
+    header p, .hint { color: #9eacc6; line-height: 1.65; }
+    .card { padding: 24px; background: #141d31; border: 1px solid #293750; border-radius: 16px; margin: 16px 0; box-shadow: 0 12px 40px #0002; }
+    label { display: block; font-size: 14px; font-weight: 650; margin: 0 0 8px; }
+    select, input, textarea { width: 100%; padding: 12px 13px; color: #e8edfa; background: #0c1425; border: 1px solid #34445f; border-radius: 9px; font: inherit; }
+    textarea { min-height: 105px; resize: vertical; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .field { margin-bottom: 17px; }
+    button { border: 0; border-radius: 9px; padding: 12px 17px; background: #48d4c7; color: #07151b; font: inherit; font-weight: 750; cursor: pointer; }
+    button.secondary { color: #e8edfa; background: #273752; }
+    button:disabled { opacity: .58; cursor: wait; }
+    .download-link { display: inline-block; padding: 11px 15px; border: 1px solid #48d4c7; border-radius: 9px; color: #8fe6d6; text-decoration: none; font-weight: 700; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .output { display: none; }
+    pre { white-space: pre; overflow: auto; max-height: 440px; padding: 16px; background: #080d17; border: 1px solid #28344a; border-radius: 10px; line-height: 1.5; font-size: 13px; }
+    #notes, #status { white-space: pre-wrap; line-height: 1.6; }
+    #status { margin-top: 12px; color: #8fe6d6; }
+    .warning { color: #ffd285; padding: 10px 12px; background: #332919; border-radius: 9px; font-size: 13px; line-height: 1.55; }
+    @media (max-width: 620px) { main { margin: 24px auto; } .card { padding: 18px; } .grid { grid-template-columns: 1fr; gap: 0; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">LOCAL AI · ESP32</div>
+    <h1>用自然語言，生成並燒錄</h1>
+    <p>描述你想要的功能，先由 OpenAI 產生 Arduino 程式，再編譯、燒錄到已連接的 ESP32。</p>
+    <a class="download-link" href="/download">下載網站 ZIP 到新電腦</a>
+  </header>
+  <section class="card">
+    <div class="field">
+      <label for="apiKey">OpenAI API Key</label>
+      <div class="actions">
+        <input id="apiKey" type="password" autocomplete="off" placeholder="貼上新的 API Key（sk-...）" style="flex:1;min-width:220px">
+        <button id="saveKey" type="button">暫存 Key</button>
+        <button id="clearKey" class="secondary" type="button">清除</button>
+      </div>
+    </div>
+    <div class="hint">只送到這台電腦的本機服務，暫存在記憶體；不會寫入檔案或瀏覽器。停止服務後清除。請勿使用已貼在聊天裡的舊 Key。</div>
+    <div id="keyStatus" class="hint" role="status"></div>
+    <div id="modelStatus" class="hint" role="status"></div>
+  </section>
+  <section class="card">
+    <div class="grid">
+      <div class="field">
+        <label for="model">AI 模型（依此 API Key 可用清單）</label>
+        <select id="model" disabled><option value="">請先設定 API Key</option></select>
+      </div>
+      <div class="field">
+        <label for="reasoningEffort">思考程度</label>
+        <select id="reasoningEffort">
+          <option value="low">低 — 較快</option>
+          <option value="medium" selected>中 — 平衡</option>
+          <option value="high">高 — 較仔細</option>
+        </select>
+        <div id="reasoningHint" class="hint">僅支援推理的模型會使用此設定。</div>
+      </div>
+    </div>
+    <div class="grid">
+      <div class="field">
+        <label for="profile">開發板分區</label>
+        <select id="profile">
+          <option value="generic">一般 ESP32 開發板</option>
+          <option value="shchv-28">SHCHV ESP32 2.8 吋螢幕板</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="port">序列埠</label>
+        <div class="actions">
+          <select id="port" style="flex:1;min-width:120px"><option value="">讀取序列埠中…</option></select>
+          <button class="secondary" id="refreshPorts" type="button">重新整理</button>
+        </div>
+        <div class="hint">請只選你剛接上的 ESP32 對應埠。若清單只有 COM1、COM3 等電腦內建連接埠，請先連接開發板再按「重新整理」。</div>
+      </div>
+    </div>
+    <div class="field">
+      <label for="prompt">你想讓 ESP32 做什麼？</label>
+      <textarea id="prompt" placeholder="例如：每秒讀取 GPIO 34 的類比值，顯示在序列監控視窗；超過 2000 時讓 GPIO 2 的 LED 閃爍。"></textarea>
+    </div>
+    <div class="field">
+      <label for="details">硬體補充（選填）</label>
+      <input id="details" placeholder="例如：ESP32-WROOM-32、感測器型號、螢幕控制器和接線腳位">
+      <div class="hint">2.8 吋板的螢幕控制器、觸控控制器與腳位需依實際型號確認；未知資訊請勿猜測。</div>
+    </div>
+    <div class="grid">
+      <div class="field">
+        <label for="fqbn">Arduino FQBN</label>
+        <input id="fqbn" value="esp32:esp32:esp32">
+        <div class="hint">預設為 ESP32 Dev Module。請依實際板卡選擇。</div>
+      </div>
+      <div class="field">
+        <label>燒錄提醒</label>
+        <div class="warning">按下後會先生成，再編譯並寫入所選開發板；不會只停在程式碼。2.8 吋螢幕板請先填妥控制器與腳位資訊。</div>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="generateAndFlash" type="button">生成並直接燒錄</button>
+      <span class="hint">API Key 留在本機後端，不會傳給瀏覽器。</span>
+    </div>
+    <div id="status" role="status"></div>
+  </section>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  async function request(url, data) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    return result;
+  }
+
+  async function loadPorts() {
+    const select = $("port");
+    try {
+      const response = await fetch("/api/ports");
+      const data = await response.json();
+      select.replaceChildren();
+      if (!data.ports.length) {
+        select.add(new Option("找不到序列埠，請接上開發板", ""));
+        return;
+      }
+      select.add(new Option("選擇序列埠", ""));
+      data.ports.forEach(port => select.add(new Option(port, port)));
+    } catch (error) {
+      select.replaceChildren(new Option("讀取失敗：" + error.message, ""));
+    }
+  }
+
+  function updateReasoningControl() {
+    const model = $("model").value;
+    const supportsReasoning = /^(o1|o3|o4|gpt-5)/.test(model);
+    $("reasoningEffort").disabled = !supportsReasoning;
+    $("reasoningHint").textContent = supportsReasoning
+      ? "低較快；高會花更多時間與額度。"
+      : "目前模型不支援可調思考程度；將使用該模型預設設定。";
+  }
+
+  async function loadModels() {
+    const select = $("model");
+    const status = $("modelStatus");
+    select.disabled = true;
+    status.textContent = "正在讀取此 API Key 可使用的模型…";
+    try {
+      const response = await fetch("/api/models");
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      select.replaceChildren();
+      if (!result.models.length) {
+        select.add(new Option("此 API Key 未列出可用文字模型", ""));
+        status.textContent = "沒有找到可用的文字生成模型，請確認 API Key 權限。";
+        return;
+      }
+      result.models.forEach(model => select.add(new Option(model, model)));
+      const recommended = ["gpt-4.1-mini", "gpt-4o-mini", "gpt-5-mini", "o4-mini"];
+      select.value = recommended.find(model => result.models.includes(model)) || result.models[0];
+      select.disabled = false;
+      status.textContent = `已載入 ${result.models.length} 個此 Key 可用的模型。`;
+      updateReasoningControl();
+    } catch (error) {
+      select.replaceChildren(new Option("讀取模型清單失敗", ""));
+      status.textContent = error.message;
+    }
+  }
+
+  $("saveKey").addEventListener("click", async () => {
+    const button = $("saveKey");
+    button.disabled = true;
+    $("keyStatus").textContent = "正在安全傳送至本機服務…";
+    try {
+      const result = await request("/api/key", { apiKey: $("apiKey").value });
+      $("apiKey").value = "";
+      $("keyStatus").textContent = result.message;
+      await loadModels();
+    } catch (error) {
+      $("keyStatus").textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $("clearKey").addEventListener("click", async () => {
+    try {
+      const result = await request("/api/key", { apiKey: "" });
+      $("apiKey").value = "";
+      $("keyStatus").textContent = result.message;
+      $("model").replaceChildren(new Option("請先設定 API Key", ""));
+      $("model").disabled = true;
+      $("modelStatus").textContent = "";
+      updateReasoningControl();
+    } catch (error) {
+      $("keyStatus").textContent = error.message;
+    }
+  });
+
+  $("generateAndFlash").addEventListener("click", async () => {
+    const port = $("port").value;
+    const prompt = $("prompt").value.trim();
+    if (!prompt) {
+      $("status").textContent = "請先用自然語言描述要製作的功能。";
+      $("prompt").focus();
+      return;
+    }
+    if (!port) {
+      $("status").textContent = "請先選擇 ESP32 對應的序列埠；目前不要選電腦內建的 COM 埠。";
+      $("port").focus();
+      return;
+    }
+    if (!confirm(`即將生成程式並燒錄到 ${port}（${$("profile").selectedOptions[0].textContent}）。請確認此序列埠確實連接你的 ESP32。繼續嗎？`)) return;
+
+    const button = $("generateAndFlash");
+    button.disabled = true;
+    $("status").textContent = "正在生成韌體…";
+    try {
+      const generated = await request("/api/generate", {
+        profile: $("profile").value,
+        prompt,
+        details: $("details").value,
+        model: $("model").value,
+        reasoningEffort: $("reasoningEffort").value
+      });
+      $("status").textContent = `韌體已生成。正在編譯並燒錄到 ${port}…`;
+      const flashed = await request("/api/flash", {
+        code: generated.code,
+        profile: generated.profile,
+        port,
+        fqbn: $("fqbn").value
+      });
+      $("status").textContent = `${flashed.message}${generated.notes ? "\n硬體提醒：" + generated.notes : ""}`;
+    } catch (error) {
+      $("status").textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $("refreshPorts").addEventListener("click", loadPorts);
+  $("model").addEventListener("change", updateReasoningControl);
+  loadPorts();
+  loadModels();
+</script>
+</body>
+</html>
